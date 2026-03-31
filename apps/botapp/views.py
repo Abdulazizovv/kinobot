@@ -8,6 +8,8 @@ from django.views.decorators.http import require_http_methods
 from django.views.decorators.csrf import csrf_exempt
 from environs import Env
 from django.db import connection
+import asyncio
+import logging
 
 from aiogram.types import Update
 from bot.dispatcher import dp
@@ -22,12 +24,15 @@ env = Env()
 env.read_env()
 WEBHOOK_SECRET = env.str("TELEGRAM_WEBHOOK_SECRET", default="")
 MAX_BODY_BYTES = env.int("TELEGRAM_WEBHOOK_MAX_BODY", default=2_000_000)  # ~2MB
+FAST_ACK = env.bool("TELEGRAM_WEBHOOK_FAST_ACK", default=True)
 REDIS_URL = env.str("REDIS_URL", default="")
 if not REDIS_URL:
     redis_host = env.str("REDIS_HOST", default="redis")
     redis_port = env.int("REDIS_PORT", default=6379)
     redis_db = env.int("REDIS_DB", default=0)
     REDIS_URL = f"redis://{redis_host}:{redis_port}/{redis_db}"
+
+logger = logging.getLogger("bot.webhook")
 
 
 @require_http_methods(["GET"])
@@ -140,9 +145,25 @@ async def telegram_webhook(request: HttpRequest, token: str) -> HttpResponse:
     except Exception as e:
         return JsonResponse({"status": "bad_request", "error": str(e)}, status=400)
 
+    async def _process_update() -> None:
+        try:
+            await dp.feed_update(bot=bot, update=update)
+        except Exception:  # pragma: no cover - handler/runtime errors
+            logger.exception("Webhook update processing failed")
+
     # 6) Hand over to aiogram dispatcher
-    try:
-        await dp.feed_update(bot=bot, update=update)
-    except Exception as e:  # pragma: no cover - handler/runtime errors
-        return JsonResponse({"status": "error", "error": str(e)}, status=500)
-    return JsonResponse({"status": "ok"})
+    if FAST_ACK:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # Fallback: no running loop, process inline
+            await _process_update()
+            return JsonResponse({"status": "ok"})
+        loop.create_task(_process_update())
+        return JsonResponse({"status": "ok"})
+    else:
+        try:
+            await _process_update()
+        except Exception as e:  # pragma: no cover - handler/runtime errors
+            return JsonResponse({"status": "error", "error": str(e)}, status=500)
+        return JsonResponse({"status": "ok"})

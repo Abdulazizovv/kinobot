@@ -2,6 +2,7 @@ from django.core.management.base import BaseCommand
 from environs import Env
 import asyncio
 from bot.bot import bot
+from bot.dispatcher import dp
 
 
 class Command(BaseCommand):
@@ -21,7 +22,13 @@ class Command(BaseCommand):
 
         async def _set():
             try:
-                await bot.set_webhook(url=url, secret_token=secret, drop_pending_updates=options["drop_pending"])
+                allowed_updates = dp.resolve_used_update_types()
+                await bot.set_webhook(
+                    url=url,
+                    secret_token=secret,
+                    drop_pending_updates=options["drop_pending"],
+                    allowed_updates=allowed_updates,
+                )
                 await bot.delete_my_commands()  # reset before re-setting
                 from bot.utils.set_bot_commands import set_default_commands
                 await set_default_commands(bot)
